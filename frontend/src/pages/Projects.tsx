@@ -1,371 +1,150 @@
 ﻿import { useState } from 'react';
+import { api } from '../lib/auth';
+import { useApi } from '../lib/useApi';
+import { Empty, ErrorLine, Modal, Status, fmt, inputCss, labelCss, primaryBtn, todayISO } from '../lib/ui';
+import AcceptedMeetings from '../components/AcceptedMeetings';
 
-interface MeetingLog {
-  id: number;
-  date: string;
-  present: string;
-  agenda: string;
-  guideRemarks: string;
-  status: 'Signed' | 'Pending';
-}
-
-interface ProjectGroup {
-  id: string;
-  title: string;
-  lead: string;
-  members: string[];
-  guide: string;
-  phase: string;
-  logs: MeetingLog[];
-}
+interface Log { id: number; log_date: string; present: string; agenda: string; guide_remarks: string; signed: boolean }
+interface Group { id: number; title: string; lead: string; members: string[]; phase: string; logs: Log[] }
+interface Data { guide: string; groups: Group[] }
 
 export default function Projects() {
-  const [activeGroup, setActiveGroup] = useState<string>('GRP-01');
+  const { data, loading, error, reload } = useApi<Data>('/projects/groups');
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [msg, setMsg] = useState('');
+  const [showGroup, setShowGroup] = useState(false);
+  const [showLog, setShowLog] = useState(false);
 
-  const [projectGroups, setProjectGroups] = useState<ProjectGroup[]>([
-    {
-      id: 'GRP-01',
-      title: 'Smart Delivery Arrival Alert & Route Engine',
-      lead: 'Adake Paras',
-      members: ['Adake Paras', 'Ambekari Saniya', 'Chile Akanksha'],
-      guide: 'Prof. S. B. Patil',
-      phase: 'Phase II (Prototype Complete)',
-      logs: [
-        {
-          id: 1,
-          date: '14/09',
-          present: '3 / 3',
-          agenda: 'FastAPI REST backend integration with SQLite schema & JWT authentication.',
-          guideRemarks: 'Satisfactory progress. Focus on error handling middleware for delivery routes.',
-          status: 'Signed',
-        },
-        {
-          id: 2,
-          date: '07/09',
-          present: '2 / 3',
-          agenda: 'UI mockups finalized and schema design reviewed against SRS document.',
-          guideRemarks: 'Chile Akanksha was absent. Need revision on websocket alert mechanism.',
-          status: 'Signed',
-        },
-        {
-          id: 3,
-          date: '28/08',
-          present: '3 / 3',
-          agenda: 'Initial literature survey and comparative study of push notification gateways.',
-          guideRemarks: 'Approved for system design phase.',
-          status: 'Signed',
-        },
-      ],
-    },
-    {
-      id: 'GRP-02',
-      title: 'Autonomous Campus Attendance via Face Recognition',
-      lead: 'Gavade Ravindra',
-      members: ['Gavade Ravindra', 'Jadhav Pooja', 'Kadam Omkar'],
-      guide: 'Prof. S. B. Patil',
-      phase: 'Phase I (Model Training)',
-      logs: [
-        {
-          id: 101,
-          date: '12/09',
-          present: '3 / 3',
-          agenda: 'Dataset collection with varying ambient lighting in classrooms.',
-          guideRemarks: 'Embeddings clustering needs improvement. Test with OpenCV face crop.',
-          status: 'Signed',
-        },
-      ],
-    },
-  ]);
+  const [gTitle, setGTitle] = useState('');
+  const [gMembers, setGMembers] = useState('');
+  const [gLead, setGLead] = useState('');
+  const [gPhase, setGPhase] = useState('Phase I');
 
-  const [showLogModal, setShowLogModal] = useState(false);
-  const [newDate, setNewDate] = useState('22/09');
-  const [newPresent, setNewPresent] = useState('3 / 3');
-  const [newAgenda, setNewAgenda] = useState('');
-  const [newRemarks, setNewRemarks] = useState('');
+  const [lDate, setLDate] = useState(todayISO());
+  const [lPresent, setLPresent] = useState('');
+  const [lAgenda, setLAgenda] = useState('');
+  const [lRemarks, setLRemarks] = useState('');
 
-  const currentProject = projectGroups.find(p => p.id === activeGroup) || projectGroups[0];
+  if (!data) return <Status loading={loading} error={error} onRetry={reload} />;
 
-  const handleAddLog = (e: React.FormEvent) => {
+  const group = data.groups.find(g => g.id === activeId) ?? data.groups[0];
+  const act = async (fn: () => Promise<unknown>, done?: () => void) => {
+    setMsg('');
+    try { await fn(); done?.(); reload(); } catch (e: any) { setMsg(e.message); }
+  };
+
+  const addGroup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAgenda) return;
-
-    const newLogItem: MeetingLog = {
-      id: Date.now(),
-      date: newDate,
-      present: newPresent,
-      agenda: newAgenda,
-      guideRemarks: newRemarks || 'Reviewed and approved.',
-      status: 'Signed',
-    };
-
-    setProjectGroups(prev =>
-      prev.map(grp => {
-        if (grp.id === activeGroup) {
-          return { ...grp, logs: [newLogItem, ...grp.logs] };
-        }
-        return grp;
-      })
-    );
-
-    setNewAgenda('');
-    setNewRemarks('');
-    setShowLogModal(false);
+    const members = gMembers.split(',').map(s => s.trim()).filter(Boolean);
+    act(async () => {
+      const g = await api<Group>('/projects/groups', { method: 'POST', body: JSON.stringify({ title: gTitle, lead_name: gLead, members, phase: gPhase }) });
+      setActiveId(g.id);
+    }, () => { setShowGroup(false); setGTitle(''); setGMembers(''); setGLead(''); });
   };
-
-  const toggleSignOff = (logId: number) => {
-    setProjectGroups(prev =>
-      prev.map(grp => {
-        if (grp.id === activeGroup) {
-          const updatedLogs = grp.logs.map(l =>
-            l.id === logId
-              ? { ...l, status: l.status === 'Signed' ? 'Pending' : 'Signed' as 'Signed' | 'Pending' }
-              : l
-          );
-          return { ...grp, logs: updatedLogs };
-        }
-        return grp;
-      })
-    );
+  const addLog = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!group) return;
+    act(() => api(`/projects/groups/${group.id}/logs`, { method: 'POST', body: JSON.stringify({ log_date: lDate, present: lPresent, agenda: lAgenda, guide_remarks: lRemarks }) }),
+      () => { setShowLog(false); setLAgenda(''); setLRemarks(''); setLPresent(''); });
   };
+  const sign = (log: Log) => act(() => api(`/projects/logs/${log.id}/sign`, { method: 'PUT', body: JSON.stringify({ signed: !log.signed }) }));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-      {/* Group Selector & Meta Card */}
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: '18px', alignItems: 'start' }}>
       <div className="card" style={{ padding: '20px 24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: 0, fontWeight: 600 }}>
-                {currentProject.title}
-              </h2>
-              <span className="badge done" style={{ fontSize: '11px' }}>{currentProject.phase}</span>
+        {!group ? (
+          <Empty>You are not guiding any project group yet.<br /><br /><button onClick={() => setShowGroup(true)} style={primaryBtn}>+ Create project group</button></Empty>
+        ) : (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', gap: '12px' }}>
+              <div>
+                <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: '0 0 6px', fontWeight: 600 }}>{group.title}</h2>
+                <span className="badge done" style={{ fontSize: '11px' }}>{group.phase}</span>
+                <span style={{ fontSize: '12.5px', color: '#586355', marginLeft: '10px' }}>Guide: {data.guide}</span>
+              </div>
+              <button onClick={() => setShowLog(true)} style={primaryBtn}>+ Log meeting</button>
             </div>
-            <div style={{ fontSize: '13px', color: '#586355', marginTop: '4px' }}>
-              Guide: <strong>{currentProject.guide}</strong> · Team: {currentProject.members.join(', ')}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-            <div style={{ display: 'flex', backgroundColor: '#F0F2EB', padding: '3px', borderRadius: '5px' }}>
-              {projectGroups.map(grp => (
-                <button
-                  key={grp.id}
-                  onClick={() => setActiveGroup(grp.id)}
-                  style={{
-                    padding: '5px 12px',
-                    border: 'none',
-                    borderRadius: '4px',
-                    fontSize: '12.5px',
-                    fontWeight: activeGroup === grp.id ? 600 : 400,
-                    background: activeGroup === grp.id ? '#FFFFFF' : 'transparent',
-                    color: activeGroup === grp.id ? '#1F462F' : '#586355',
-                    boxShadow: activeGroup === grp.id ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {grp.id}
-                </button>
-              ))}
-            </div>
-
-            <button
-              onClick={() => setShowLogModal(true)}
-              style={{
-                backgroundColor: '#2D5F45',
-                color: '#fff',
-                border: 'none',
-                padding: '7px 14px',
-                borderRadius: '4px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              + Log Review Meeting
-            </button>
-          </div>
-        </div>
-
-        {/* Meeting Log Table */}
-        <div style={{ overflowX: 'auto', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#FFFFFF' }}>
-            <thead>
-              <tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
-                <th style={{ width: '85px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Date</th>
-                <th style={{ width: '85px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Present</th>
-                <th style={{ padding: '10px 14px', textAlign: 'left', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Work Discussed &amp; Progress</th>
-                <th style={{ width: '280px', padding: '10px 14px', textAlign: 'left', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Guide's Recommendations</th>
-                <th style={{ width: '110px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {currentProject.logs.map(log => (
-                <tr key={log.id} style={{ borderBottom: '1px solid #EBEFE8' }}>
-                  <td className="mono" style={{ padding: '12px', fontWeight: 600, color: '#1F462F' }}>
-                    📅 {log.date}
-                  </td>
-                  <td className="mono" style={{ padding: '12px', textAlign: 'center', borderLeft: '1px solid #EBEFE8' }}>
-                    {log.present}
-                  </td>
-                  <td style={{ padding: '12px 14px', borderLeft: '1px solid #EBEFE8', lineHeight: 1.45 }}>
-                    {log.agenda}
-                  </td>
-                  <td style={{ padding: '12px 14px', borderLeft: '1px solid #EBEFE8', color: '#586355', fontSize: '12.5px' }}>
-                    {log.guideRemarks}
-                  </td>
-                  <td style={{ padding: '12px', textAlign: 'center', borderLeft: '1px solid #EBEFE8' }}>
-                    <button
-                      onClick={() => toggleSignOff(log.id)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                      title="Click to toggle guide endorsement"
-                    >
-                      <span className={`badge ${log.status === 'Signed' ? 'done' : 'overdue'}`}>
-                        {log.status === 'Signed' ? 'Guide ✓' : 'Pending'}
-                      </span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            <ErrorLine msg={msg} />
+            {group.logs.length === 0 ? <Empty>No review meetings logged for this group yet.</Empty> : (
+              <div style={{ overflowX: 'auto', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#fff' }}>
+                  <thead><tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
+                    <th style={{ width: '80px', padding: '10px 12px', color: '#4E5A4B' }}>Date</th>
+                    <th style={{ width: '85px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Present</th>
+                    <th style={{ padding: '10px 14px', textAlign: 'left', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Work Discussed &amp; Progress</th>
+                    <th style={{ width: '260px', padding: '10px 14px', textAlign: 'left', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Guide's Recommendations</th>
+                    <th style={{ width: '110px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B', borderLeft: '1px solid #E2E6DF' }}>Status</th>
+                  </tr></thead>
+                  <tbody>{group.logs.map(l => (
+                    <tr key={l.id} style={{ borderBottom: '1px solid #EBEFE8', verticalAlign: 'top' }}>
+                      <td className="mono" style={{ padding: '10px 12px', fontWeight: 600 }}>{fmt(l.log_date)}</td>
+                      <td style={{ textAlign: 'center', padding: '10px' }}>{l.present || '—'}</td>
+                      <td style={{ padding: '10px 14px' }}>{l.agenda}</td>
+                      <td style={{ padding: '10px 14px', color: '#2B392F' }}>{l.guide_remarks || '—'}</td>
+                      <td style={{ textAlign: 'center', padding: '10px' }}>
+                        <span className={`badge ${l.signed ? 'done' : 'pending'}`} onClick={() => sign(l)} style={{ cursor: 'pointer' }} title="Click to toggle sign-off">{l.signed ? 'Signed' : 'Pending'}</span>
+                      </td>
+                    </tr>))}</tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
-      {/* Auxiliary Activity Cards (Seminars & Institutional Responsibilities) */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         <div className="card" style={{ padding: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <h3 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '16px', margin: 0, fontWeight: 600 }}>
-              Seminars / Conferences Attended
-            </h3>
-            <span className="badge done">AY 2026–27</span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Project Groups</h3>
+            <button onClick={() => setShowGroup(true)} className="btn" style={{ padding: '3px 9px', fontSize: '12px' }}>+ New</button>
           </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ padding: '10px 12px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <div style={{ fontWeight: 600, fontSize: '13px', color: '#1F462F' }}>
-                ICAIC 2026: AI &amp; CS in Healthcare Systems
-              </div>
-              <div style={{ fontSize: '12px', color: '#586355', marginTop: '2px' }}>
-                National Conference · Pune Institute · 8–9 May 2026 · Presented Paper on Distributed Edge Computing
-              </div>
+          {data.groups.length === 0 && <div style={{ color: '#788474', fontSize: '13px' }}>No groups yet.</div>}
+          {data.groups.map(g => (
+            <div key={g.id} onClick={() => setActiveId(g.id)} style={{ padding: '10px', marginBottom: '8px', borderRadius: '5px', cursor: 'pointer', border: g.id === group?.id ? '2px solid #2D5F45' : '1px solid #DDE1D6', background: g.id === group?.id ? '#F6FAF7' : '#fff' }}>
+              <div style={{ fontWeight: 600, fontSize: '13px' }}>{g.title}</div>
+              <div style={{ fontSize: '11.5px', color: '#586355' }}>{g.members.length} member{g.members.length === 1 ? '' : 's'} · {g.logs.length} log{g.logs.length === 1 ? '' : 's'}</div>
             </div>
-            <div style={{ padding: '10px 12px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <div style={{ fontWeight: 600, fontSize: '13px', color: '#1F462F' }}>
-                AICTE Faculty Development Program on LLMs &amp; RAG
-              </div>
-              <div style={{ fontSize: '12px', color: '#586355', marginTop: '2px' }}>
-                Online 5-Day Workshop · IIT Bombay · 14–19 Aug 2026
-              </div>
-            </div>
-          </div>
+          ))}
         </div>
-
-        <div className="card" style={{ padding: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <h3 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '16px', margin: 0, fontWeight: 600 }}>
-              Departmental &amp; Institutional Portfolios
-            </h3>
-            <span className="badge done">Active</span>
+        {group && (
+          <div className="card" style={{ padding: '20px' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: '15px', fontWeight: 600 }}>Team</h3>
+            <div style={{ fontSize: '12.5px', color: '#586355', marginBottom: '6px' }}>Lead: <strong style={{ color: '#1F462F' }}>{group.lead || '—'}</strong></div>
+            {group.members.map(m => <div key={m} style={{ fontSize: '13px', padding: '3px 0' }}>• {m}</div>)}
           </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ padding: '10px 12px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <div style={{ fontWeight: 600, fontSize: '13px', color: '#1F462F' }}>
-                Department Laboratory In-Charge (Lab 1 &amp; Lab 3)
-              </div>
-              <div style={{ fontSize: '12px', color: '#586355', marginTop: '2px' }}>
-                Supervising LAN upgrade, terminal licensing &amp; Ubuntu OS deployment · Mar 2026
-              </div>
-            </div>
-            <div style={{ padding: '10px 12px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <div style={{ fontWeight: 600, fontSize: '13px', color: '#1F462F' }}>
-                NBA Criterion 4 Coordinator (Facilities &amp; Infrastructure)
-              </div>
-              <div style={{ fontSize: '12px', color: '#586355', marginTop: '2px' }}>
-                Curating physical diary audit trails and continuous assessment records for NAAC review
-              </div>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Log Fortnightly Review Modal */}
-      {showLogModal && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: '#fff', padding: '24px', borderRadius: '6px', width: '480px', boxShadow: '0 4px 20px rgba(0,0,0,0.15)' }}>
-            <h3 style={{ margin: '0 0 16px', fontFamily: "'Source Serif 4', serif", fontSize: '18px' }}>
-              Log Meeting for {activeGroup}
-            </h3>
-            <form onSubmit={handleAddLog}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Meeting Date</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="dd/mm"
-                    value={newDate}
-                    onChange={e => setNewDate(e.target.value)}
-                    style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Students Present</label>
-                  <input
-                    type="text"
-                    required
-                    value={newPresent}
-                    onChange={e => setNewPresent(e.target.value)}
-                    style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                  />
-                </div>
-              </div>
+      {/* Meetings accepted from the notification bell. Spans both columns, below the project area. */}
+      <div style={{ gridColumn: '1 / -1' }}>
+        <AcceptedMeetings />
+      </div>
 
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Progress &amp; Modules Evaluated</label>
-                <textarea
-                  rows={3}
-                  required
-                  placeholder="e.g. Reviewed DB schema for routing algorithms. Verified API latency under load."
-                  value={newAgenda}
-                  onChange={e => setNewAgenda(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                />
-              </div>
-
-              <div style={{ marginBottom: '20px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Guide's Action Items / Comments</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Complete frontend test cases by next review."
-                  value={newRemarks}
-                  onChange={e => setNewRemarks(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowLogModal(false)}
-                  style={{ padding: '8px 14px', border: '1px solid #C6CCBE', background: '#fff', borderRadius: '4px', fontSize: '13px', cursor: 'pointer' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  style={{ padding: '8px 16px', background: '#2D5F45', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
-                >
-                  Save &amp; Endorse Log
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {showGroup && (
+        <Modal title="New Project Group" onClose={() => setShowGroup(false)}>
+          <form onSubmit={addGroup}>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Project Title</label><input required value={gTitle} onChange={e => setGTitle(e.target.value)} style={inputCss} /></div>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Members (comma separated)</label><input value={gMembers} onChange={e => setGMembers(e.target.value)} placeholder="Name 1, Name 2, Name 3" style={inputCss} /></div>
+            <div style={{ display: 'flex', gap: '12px', marginBottom: '16px' }}>
+              <div style={{ flex: 1 }}><label style={labelCss}>Group Lead</label><input value={gLead} onChange={e => setGLead(e.target.value)} style={inputCss} /></div>
+              <div style={{ flex: 1 }}><label style={labelCss}>Phase</label><input value={gPhase} onChange={e => setGPhase(e.target.value)} style={inputCss} /></div>
+            </div>
+            <button type="submit" style={{ ...primaryBtn, width: '100%', padding: '10px' }}>Create group</button>
+          </form>
+        </Modal>
+      )}
+      {showLog && group && (
+        <Modal title="Log Review Meeting" onClose={() => setShowLog(false)}>
+          <form onSubmit={addLog}>
+            <div style={{ display: 'flex', gap: '12px', marginBottom: '12px' }}>
+              <div style={{ flex: 1 }}><label style={labelCss}>Meeting Date</label><input type="date" required value={lDate} onChange={e => setLDate(e.target.value)} style={inputCss} /></div>
+              <div style={{ flex: 1 }}><label style={labelCss}>Students Present</label><input value={lPresent} onChange={e => setLPresent(e.target.value)} placeholder={`e.g. ${group.members.length} / ${group.members.length}`} style={inputCss} /></div>
+            </div>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Progress &amp; Modules Evaluated</label><textarea required value={lAgenda} onChange={e => setLAgenda(e.target.value)} rows={3} style={inputCss} /></div>
+            <div style={{ marginBottom: '16px' }}><label style={labelCss}>Guide's Action Items / Comments</label><textarea value={lRemarks} onChange={e => setLRemarks(e.target.value)} rows={2} style={inputCss} /></div>
+            <button type="submit" style={{ ...primaryBtn, width: '100%', padding: '10px' }}>Save log</button>
+          </form>
+        </Modal>
       )}
     </div>
   );

@@ -1,308 +1,176 @@
 ﻿import { useState } from 'react';
+import { api } from '../lib/auth';
+import { useApi } from '../lib/useApi';
+import { Empty, ErrorLine, Modal, Status, downloadCSV, fmt, inputCss, labelCss, primaryBtn, todayISO } from '../lib/ui';
 
-interface Student {
-  rollNo: number;
-  name: string;
-  records: ('P' | 'A' | '—')[];
+type Mark = 'P' | 'A' | null;
+interface Register {
+  course: string; course_code: string; class: string; target_lectures: number;
+  sessions: string[];
+  students: { student_id: number; roll_no: string; name: string; records: Mark[] }[];
 }
 
+const stats = (records: Mark[]) => {
+  const conducted = records.filter(r => r).length;
+  const present = records.filter(r => r === 'P').length;
+  return { conducted, present, pct: conducted ? Math.round((present * 100) / conducted) : 0 };
+};
+
 export default function Attendance() {
-  const [sessions, setSessions] = useState<string[]>([
-    '05/02', '06/02', '12/02', '13/02', '19/02', '20/02', '26/02', '27/02'
-  ]);
-
-  const [students, setStudents] = useState<Student[]>([
-    { rollNo: 1, name: 'Adake Paras Rahul', records: ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'] },
-    { rollNo: 2, name: 'Ambekari Saniya Isak', records: ['P', 'P', 'P', 'P', 'A', 'P', 'P', 'P'] },
-    { rollNo: 3, name: 'Chile Akanksha Ananda', records: ['P', 'P', '—', 'A', 'A', 'A', 'P', 'A'] },
-    { rollNo: 4, name: 'Divase Pratiksha Pandharinath', records: ['P', 'P', 'P', 'P', 'P', 'A', 'P', 'P'] },
-    { rollNo: 5, name: 'Gavade Ravindra Nilakanth', records: ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'] },
-    { rollNo: 6, name: 'Jadhav Pooja Arvind', records: ['A', 'P', 'P', 'A', 'P', 'A', 'P', 'A'] },
-    { rollNo: 7, name: 'Kadam Omkar Suresh', records: ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'] },
-    { rollNo: 8, name: 'Mane Shrutika Dipak', records: ['P', 'A', 'P', 'P', 'A', 'P', 'A', 'P'] },
-  ]);
-
+  const { data, loading, error, reload, setData } = useApi<Register>('/attendance/register');
   const [filterMode, setFilterMode] = useState<'all' | 'defaulters'>('all');
-  const [selectedBatch, setSelectedBatch] = useState('All');
+  const [msg, setMsg] = useState('');
+  const [showAdd, setShowAdd] = useState(false);
+  const [roll, setRoll] = useState('');
+  const [name, setName] = useState('');
 
-  const toggleAttendance = (studentIndex: number, sessionIndex: number) => {
-    setStudents(prev => {
-      const copy = [...prev];
-      const cur = copy[studentIndex].records[sessionIndex];
-      let next: 'P' | 'A' | '—' = 'P';
-      if (cur === 'P') next = 'A';
-      else if (cur === 'A') next = '—';
-      else next = 'P';
+  if (!data) return <Status loading={loading} error={error} onRetry={reload} />;
 
-      const newRecords = [...copy[studentIndex].records];
-      newRecords[sessionIndex] = next;
-      copy[studentIndex] = { ...copy[studentIndex], records: newRecords };
-      return copy;
-    });
+  const { sessions, students } = data;
+  const total = students.length;
+  const defaulterCount = students.filter(s => stats(s.records).conducted > 0 && stats(s.records).pct < 75).length;
+  const marked = students.filter(s => stats(s.records).conducted > 0);
+  const overallAvg = marked.length ? Math.round(marked.reduce((a, s) => a + stats(s.records).pct, 0) / marked.length) : 0;
+  const shown = filterMode === 'defaulters' ? students.filter(s => stats(s.records).conducted > 0 && stats(s.records).pct < 75) : students;
+
+  const call = async (fn: () => Promise<unknown>) => {
+    setMsg('');
+    try { await fn(); } catch (e: any) { setMsg(e.message); reload(); }
   };
 
-  const markAllPresentForSession = (sIdx: number) => {
-    setStudents(prev =>
-      prev.map(st => {
-        const copyRec = [...st.records];
-        copyRec[sIdx] = 'P';
-        return { ...st, records: copyRec };
-      })
-    );
+  // click cycles P -> A -> unmarked -> P; UI updates instantly, server saves in background
+  const toggle = (studentId: number, col: number) => {
+    const st = data.students.find(s => s.student_id === studentId)!;
+    const cur = st.records[col];
+    const next: Mark = cur === 'P' ? 'A' : cur === 'A' ? null : 'P';
+    setData({ ...data, students: data.students.map(s => s.student_id === studentId ? { ...s, records: s.records.map((r, i) => (i === col ? next : r)) } : s) });
+    call(() => api('/attendance/mark', { method: 'PUT', body: JSON.stringify({ student_id: studentId, lecture_date: sessions[col], status: next }) }));
   };
 
-  const addNewSession = () => {
-    const today = new Date();
-    const dayStr = String(today.getDate()).padStart(2, '0') + '/' + String(today.getMonth() + 1).padStart(2, '0');
-    setSessions([...sessions, dayStr]);
-    setStudents(prev => prev.map(s => ({ ...s, records: [...s.records, 'P'] })));
+  const allPresent = (col: number) => {
+    setData({ ...data, students: data.students.map(s => ({ ...s, records: s.records.map((r, i) => (i === col ? 'P' : r)) })) });
+    call(() => api('/attendance/mark-all', { method: 'PUT', body: JSON.stringify({ lecture_date: sessions[col] }) }));
   };
 
-  const getStats = (records: ('P' | 'A' | '—')[]) => {
-    const conducted = records.filter(r => r === 'P' || r === 'A').length;
-    const present = records.filter(r => r === 'P').length;
-    const pct = conducted === 0 ? 0 : Math.round((present / conducted) * 100);
-    return { conducted, present, pct };
+  const addToday = () => call(async () => { await api('/attendance/sessions', { method: 'POST', body: JSON.stringify({ lecture_date: todayISO() }) }); reload(); });
+
+  const addStudent = (e: React.FormEvent) => {
+    e.preventDefault();
+    call(async () => { await api('/students', { method: 'POST', body: JSON.stringify({ roll_no: roll, name }) }); setRoll(''); setName(''); setShowAdd(false); reload(); });
   };
 
-  const totalEnrolled = students.length;
-  const defaulterCount = students.filter(s => getStats(s.records).pct < 75).length;
-  const overallAvg = Math.round(
-    students.reduce((acc, s) => acc + getStats(s.records).pct, 0) / (totalEnrolled || 1)
+  const exportCSV = () => {
+    const rows: (string | number)[][] = [['Roll No', 'Student Name', ...sessions.map(fmt), 'Conducted', 'Present', 'Percentage']];
+    students.forEach(s => { const x = stats(s.records); rows.push([s.roll_no, s.name, ...s.records.map(r => r ?? '—'), x.conducted, x.present, `${x.pct}%`]); });
+    downloadCSV(`attendance_${data.course_code || 'register'}.csv`, rows);
+  };
+
+  const metric = (label: string, value: string, sub: ReactNodeLike, color?: string) => (
+    <div className="card" style={{ padding: '16px' }}>
+      <div style={{ fontSize: '12px', color: '#586355' }}>{label}</div>
+      <div style={{ fontFamily: "'Source Serif 4', serif", fontSize: '26px', fontWeight: 600, marginTop: '2px', color }}>{value}</div>
+      <div style={{ marginTop: '4px' }}>{sub}</div>
+    </div>
   );
-
-  const displayedStudents = filterMode === 'defaulters'
-    ? students.filter(s => getStats(s.records).pct < 75)
-    : students;
-
-  const exportAttendanceCSV = () => {
-    let csv = `Roll No,Student Name,${sessions.join(',')},Total Conducted,Total Present,Percentage\n`;
-    students.forEach(st => {
-      const { conducted, present, pct } = getStats(st.records);
-      csv += `${st.rollNo},"${st.name}",${st.records.join(',')},${conducted},${present},${pct}%\n`;
-    });
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `attendance_register_term2.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-      {/* Metrics Row */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px' }}>
-        <div className="card" style={{ padding: '16px' }}>
-          <div style={{ fontSize: '12px', color: '#586355' }}>Total Enrolled</div>
-          <div style={{ fontFamily: "'Source Serif 4', serif", fontSize: '26px', fontWeight: 600, marginTop: '2px' }}>
-            {totalEnrolled} Students
-          </div>
-          <div style={{ fontSize: '11.5px', color: '#2D5F45', marginTop: '4px' }}>FY-MCA (Term II)</div>
-        </div>
-        <div className="card" style={{ padding: '16px' }}>
-          <div style={{ fontSize: '12px', color: '#586355' }}>Conducted Lectures</div>
-          <div style={{ fontFamily: "'Source Serif 4', serif", fontSize: '26px', fontWeight: 600, marginTop: '2px' }}>
-            {sessions.length} Slots
-          </div>
-          <div style={{ fontSize: '11.5px', color: '#586355', marginTop: '4px' }}>Syllabus Target: 40</div>
-        </div>
-        <div className="card" style={{ padding: '16px' }}>
-          <div style={{ fontSize: '12px', color: '#586355' }}>Class Average</div>
-          <div style={{ fontFamily: "'Source Serif 4', serif", fontSize: '26px', fontWeight: 600, marginTop: '2px', color: '#1F462F' }}>
-            {overallAvg}%
-          </div>
-          <span className="badge done" style={{ fontSize: '10.5px', marginTop: '4px' }}>Above 75% Norm</span>
-        </div>
-        <div className="card" style={{ padding: '16px' }}>
-          <div style={{ fontSize: '12px', color: '#586355' }}>Defaulters (&lt;75%)</div>
-          <div style={{ fontFamily: "'Source Serif 4', serif", fontSize: '26px', fontWeight: 600, marginTop: '2px', color: defaulterCount > 0 ? '#A64B34' : '#2D5F45' }}>
-            {defaulterCount}
-          </div>
-          <span className={`badge ${defaulterCount > 0 ? 'overdue' : 'done'}`} style={{ fontSize: '10.5px', marginTop: '4px' }}>
-            {defaulterCount > 0 ? 'Parents Letter Due' : 'All Clear'}
-          </span>
-        </div>
+        {metric('Total Enrolled', `${total} Students`, <span style={{ fontSize: '11.5px', color: '#2D5F45' }}>{data.class}</span>)}
+        {metric('Conducted Lectures', `${sessions.length} Slots`, <span style={{ fontSize: '11.5px', color: '#586355' }}>Planned in lesson plan: {data.target_lectures}</span>)}
+        {metric('Class Average', marked.length ? `${overallAvg}%` : '—', <span className={`badge ${overallAvg >= 75 ? 'done' : 'overdue'}`} style={{ fontSize: '10.5px' }}>{overallAvg >= 75 ? 'Above 75% Norm' : 'Below 75% Norm'}</span>, '#1F462F')}
+        {metric('Defaulters (<75%)', String(defaulterCount), <span className={`badge ${defaulterCount ? 'overdue' : 'done'}`} style={{ fontSize: '10.5px' }}>{defaulterCount ? 'Parents Letter Due' : 'All Clear'}</span>, defaulterCount ? '#A64B34' : '#2D5F45')}
       </div>
 
-      {/* Main Register Card */}
       <div className="card" style={{ padding: '20px 24px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: '0 0 4px', fontWeight: 600 }}>
-              Roll Call &amp; Cumulative Attendance Sheet
-            </h2>
-            <div style={{ fontSize: '13px', color: '#586355' }}>
-              Course: Network Technology (MCA-203) · Click any cell to toggle (P / A / —)
-            </div>
+            <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: '0 0 4px', fontWeight: 600 }}>Roll Call &amp; Cumulative Attendance Sheet</h2>
+            <div style={{ fontSize: '13px', color: '#586355' }}>Course: {data.course} ({data.course_code}) · Click any cell to toggle (P / A / —)</div>
           </div>
-
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-            {/* Filter Toggle */}
             <div style={{ display: 'flex', backgroundColor: '#F0F2EB', padding: '3px', borderRadius: '5px' }}>
-              <button
-                onClick={() => setFilterMode('all')}
-                style={{
-                  padding: '5px 12px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  fontSize: '12.5px',
-                  fontWeight: filterMode === 'all' ? 600 : 400,
-                  background: filterMode === 'all' ? '#FFFFFF' : 'transparent',
-                  color: filterMode === 'all' ? '#1F462F' : '#586355',
-                  boxShadow: filterMode === 'all' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  cursor: 'pointer'
-                }}
-              >
-                All Students ({students.length})
-              </button>
-              <button
-                onClick={() => setFilterMode('defaulters')}
-                style={{
-                  padding: '5px 12px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  fontSize: '12.5px',
-                  fontWeight: filterMode === 'defaulters' ? 600 : 400,
-                  background: filterMode === 'defaulters' ? '#FFFFFF' : 'transparent',
-                  color: filterMode === 'defaulters' ? '#A64B34' : '#586355',
-                  boxShadow: filterMode === 'defaulters' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  cursor: 'pointer'
-                }}
-              >
-                Defaulters Only ({defaulterCount})
-              </button>
+              {(['all', 'defaulters'] as const).map(f => (
+                <button key={f} onClick={() => setFilterMode(f)} style={{ padding: '5px 12px', border: 'none', borderRadius: '4px', fontSize: '12.5px', fontWeight: filterMode === f ? 600 : 400, background: filterMode === f ? '#fff' : 'transparent', color: filterMode === f ? (f === 'all' ? '#1F462F' : '#A64B34') : '#586355', cursor: 'pointer' }}>
+                  {f === 'all' ? `All Students (${total})` : `Defaulters Only (${defaulterCount})`}
+                </button>
+              ))}
             </div>
-
-            <button
-              onClick={addNewSession}
-              style={{
-                backgroundColor: '#2D5F45',
-                color: '#fff',
-                border: 'none',
-                padding: '7px 12px',
-                borderRadius: '4px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-            >
-              + Add Today's Class
-            </button>
-
-            <button
-              onClick={exportAttendanceCSV}
-              className="btn"
-              style={{ padding: '7px 12px', fontSize: '12.5px' }}
-            >
-              📊 Export CSV
-            </button>
+            <button onClick={() => setShowAdd(true)} className="btn" style={{ padding: '7px 12px', fontSize: '12.5px' }}>+ Add Student</button>
+            <button onClick={addToday} style={primaryBtn}>+ Add Today's Class</button>
+            <button onClick={exportCSV} className="btn" style={{ padding: '7px 12px', fontSize: '12.5px' }}>📊 Export CSV</button>
           </div>
         </div>
+        <ErrorLine msg={msg} />
 
-        {/* Attendance Grid */}
-        <div style={{ overflowX: 'auto', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#FFFFFF' }}>
-            <thead>
-              <tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
-                <th style={{ width: '55px', padding: '10px 8px', textAlign: 'center', color: '#4E5A4B' }}>Roll</th>
-                <th style={{ minWidth: '220px', padding: '10px 14px', textAlign: 'left', color: '#4E5A4B' }}>Student Name</th>
-                {sessions.map((s, idx) => (
-                  <th key={idx} style={{ padding: '8px 4px', textAlign: 'center', width: '50px', borderLeft: '1px solid #E2E6DF' }}>
-                    <div className="mono" style={{ fontSize: '11px', color: '#2B392F' }}>{s}</div>
-                    <button
-                      onClick={() => markAllPresentForSession(idx)}
-                      title="Set all Present for this lecture"
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        fontSize: '9.5px',
-                        color: '#2D5F45',
-                        cursor: 'pointer',
-                        padding: 0,
-                        fontWeight: 600,
-                        textDecoration: 'underline'
-                      }}
-                    >
-                      All P
-                    </button>
-                  </th>
-                ))}
-                <th style={{ width: '80px', padding: '10px 8px', textAlign: 'center', borderLeft: '2px solid #D4DCD2', color: '#4E5A4B' }}>Attended</th>
-                <th style={{ width: '85px', padding: '10px 8px', textAlign: 'center', borderLeft: '1px solid #E2E6DF', color: '#4E5A4B' }}>Percentage</th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayedStudents.map((st, sIdx) => {
-                const { conducted, present, pct } = getStats(st.records);
-                const isDefaulter = pct < 75;
-
-                return (
-                  <tr
-                    key={st.rollNo}
-                    style={{
-                      borderBottom: '1px solid #EBEFE8',
-                      backgroundColor: isDefaulter ? '#FDF8F7' : 'transparent'
-                    }}
-                  >
-                    <td style={{ padding: '8px', textAlign: 'center', fontWeight: 600, color: '#687364' }}>{st.rollNo}</td>
-                    <td style={{ padding: '8px 14px', fontWeight: 500, color: '#1E2A22' }}>
-                      {st.name}
-                      {isDefaulter && (
-                        <span style={{ marginLeft: '8px', fontSize: '10px', background: '#F5E5DE', color: '#A64B34', padding: '1px 5px', borderRadius: '3px' }}>
-                          Defaulter
-                        </span>
-                      )}
-                    </td>
-                    {st.records.map((val, cIdx) => (
-                      <td
-                        key={cIdx}
-                        onClick={() => toggleAttendance(sIdx, cIdx)}
-                        style={{
-                          textAlign: 'center',
-                          padding: '6px',
-                          borderLeft: '1px solid #EBEFE8',
-                          cursor: 'pointer',
-                          userSelect: 'none',
-                          fontWeight: 700,
-                          fontSize: '13px',
-                          color: val === 'P' ? '#1F462F' : val === 'A' ? '#A64B34' : '#BAC2B6',
-                          backgroundColor: val === 'P' ? '#F2F8F4' : val === 'A' ? '#FCEEEA' : 'transparent'
-                        }}
-                        title={`Click to toggle: currently ${val}`}
-                      >
-                        {val}
+        {students.length === 0 ? (
+          <Empty>No students in this class yet. Click "Add Student" to build your roll list.</Empty>
+        ) : (
+          <div style={{ overflowX: 'auto', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#fff' }}>
+              <thead>
+                <tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
+                  <th style={{ width: '55px', padding: '10px 8px', textAlign: 'center', color: '#4E5A4B' }}>Roll</th>
+                  <th style={{ minWidth: '200px', padding: '10px 14px', textAlign: 'left', color: '#4E5A4B' }}>Student Name</th>
+                  {sessions.map((d, i) => (
+                    <th key={d} style={{ padding: '8px 4px', textAlign: 'center', width: '50px', borderLeft: '1px solid #E2E6DF' }}>
+                      <div className="mono" style={{ fontSize: '11px', color: '#2B392F' }}>{fmt(d)}</div>
+                      <button onClick={() => allPresent(i)} title="Set all Present for this lecture" style={{ background: 'none', border: 'none', fontSize: '9.5px', color: '#2D5F45', cursor: 'pointer', padding: 0, fontWeight: 600, textDecoration: 'underline' }}>All P</button>
+                    </th>
+                  ))}
+                  <th style={{ width: '80px', padding: '10px 8px', textAlign: 'center', borderLeft: '2px solid #D4DCD2', color: '#4E5A4B' }}>Attended</th>
+                  <th style={{ width: '85px', padding: '10px 8px', textAlign: 'center', borderLeft: '1px solid #E2E6DF', color: '#4E5A4B' }}>Percentage</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map(st => {
+                  const { conducted, present, pct } = stats(st.records);
+                  const isDef = conducted > 0 && pct < 75;
+                  return (
+                    <tr key={st.student_id} style={{ borderBottom: '1px solid #EBEFE8', backgroundColor: isDef ? '#FDF8F7' : 'transparent' }}>
+                      <td style={{ padding: '8px', textAlign: 'center', fontWeight: 600, color: '#687364' }}>{st.roll_no}</td>
+                      <td style={{ padding: '8px 14px', fontWeight: 500 }}>
+                        {st.name}
+                        {isDef && <span style={{ marginLeft: '8px', fontSize: '10px', background: '#F5E5DE', color: '#A64B34', padding: '1px 5px', borderRadius: '3px' }}>Defaulter</span>}
                       </td>
-                    ))}
-                    <td className="mono" style={{ textAlign: 'center', padding: '8px', borderLeft: '2px solid #D4DCD2', fontWeight: 600, color: '#4E5A4B' }}>
-                      {present} / {conducted}
-                    </td>
-                    <td style={{ textAlign: 'center', padding: '8px', borderLeft: '1px solid #E2E6DF' }}>
-                      <span className={`badge ${isDefaulter ? 'overdue' : 'done'}`} style={{ fontWeight: 600, fontSize: '11.5px' }}>
-                        {pct}%
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      {st.records.map((val, c) => (
+                        <td key={c} onClick={() => toggle(st.student_id, c)} title={`Click to toggle: currently ${val ?? '—'}`}
+                          style={{ textAlign: 'center', padding: '6px', borderLeft: '1px solid #EBEFE8', cursor: 'pointer', userSelect: 'none', fontWeight: 700, color: val === 'P' ? '#1F462F' : val === 'A' ? '#A64B34' : '#BAC2B6', backgroundColor: val === 'P' ? '#F2F8F4' : val === 'A' ? '#FCEEEA' : 'transparent' }}>
+                          {val ?? '—'}
+                        </td>
+                      ))}
+                      <td className="mono" style={{ textAlign: 'center', padding: '8px', borderLeft: '2px solid #D4DCD2', fontWeight: 600 }}>{present} / {conducted}</td>
+                      <td style={{ textAlign: 'center', padding: '8px', borderLeft: '1px solid #E2E6DF' }}>
+                        <span className={`badge ${isDef ? 'overdue' : 'done'}`} style={{ fontWeight: 600, fontSize: '11.5px' }}>{conducted ? `${pct}%` : '—'}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-        {/* Legend */}
         <div style={{ display: 'flex', gap: '24px', marginTop: '16px', fontSize: '12px', color: '#586355', alignItems: 'center' }}>
           <span style={{ fontWeight: 600, color: '#2B392F' }}>Guide:</span>
           <span><strong style={{ color: '#1F462F' }}>P</strong> = Present</span>
           <span><strong style={{ color: '#A64B34' }}>A</strong> = Absent</span>
           <span><strong style={{ color: '#8B9385' }}>—</strong> = Unmarked / Leave</span>
-          <span style={{ marginLeft: 'auto', fontStyle: 'italic' }}>* Red rows highlight students falling below the mandatory 75% cutoff</span>
+          <span style={{ marginLeft: 'auto', fontStyle: 'italic' }}>* Red rows are below the mandatory 75% cutoff</span>
         </div>
       </div>
+
+      {showAdd && (
+        <Modal title="Add Student" onClose={() => setShowAdd(false)}>
+          <form onSubmit={addStudent}>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Roll Number</label><input required value={roll} onChange={e => setRoll(e.target.value)} style={inputCss} /></div>
+            <div style={{ marginBottom: '16px' }}><label style={labelCss}>Student Name</label><input required value={name} onChange={e => setName(e.target.value)} style={inputCss} /></div>
+            <button type="submit" style={{ ...primaryBtn, width: '100%', padding: '10px' }}>Add student</button>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }
+
+type ReactNodeLike = import('react').ReactNode;

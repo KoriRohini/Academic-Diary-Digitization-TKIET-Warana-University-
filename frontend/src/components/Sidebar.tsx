@@ -6,10 +6,12 @@ interface SidebarProps {
   activeTab: TabType;
   setActiveTab: (tab: TabType) => void;
   userRole: UserRole;
+  userName?: string;
+  department?: string | null;
   onSignOut: () => void;
 }
 
-export default function Sidebar({ activeTab, setActiveTab, userRole, onSignOut }: SidebarProps) {
+export default function Sidebar({ activeTab, setActiveTab, userRole, userName, department, onSignOut }: SidebarProps) {
   const isFaculty = userRole === 'Faculty';
   const isHOD = userRole === 'Head of Department' || userRole === 'Dean Academic';
 
@@ -154,11 +156,11 @@ export default function Sidebar({ activeTab, setActiveTab, userRole, onSignOut }
       <div style={{ marginTop: 'auto', padding: '16px 20px 0', borderTop: '1px solid rgba(255,255,255,0.12)', fontSize: '12px', color: '#8FA396' }}>
         Signed in as<br />
         <strong style={{ color: '#DDE6DF' }}>
-          {isFaculty ? 'Prof. S. B. Patil' : userRole === 'Head of Department' ? 'Dr. K. R. Sharma' : 'Dean Dr. P. V. Kulkarni'}
+          {userName || '—'}
         </strong>
         <br />
         <span style={{ fontSize: '11px', color: '#A9895F' }}>
-          {isFaculty ? 'MCA Faculty' : userRole === 'Head of Department' ? 'Head of Dept. (MCA)' : 'Dean Academic'}
+          {[isFaculty ? 'Faculty' : userRole === 'Head of Department' ? 'Head of Dept.' : 'Dean Academic', department].filter(Boolean).join(' · ')}
         </span>
         <br />
         <button onClick={onSignOut} style={{ background: 'none', border: 'none', color: '#A9895F', fontSize: '12px', padding: 0, marginTop: '8px', cursor: 'pointer', textDecoration: 'underline' }}>

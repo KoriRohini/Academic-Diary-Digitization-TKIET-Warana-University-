@@ -1,374 +1,178 @@
 ﻿import { useState } from 'react';
+import { api } from '../lib/auth';
+import { useApi } from '../lib/useApi';
+import { Empty, ErrorLine, Modal, Status, fmtFull, inputCss, labelCss, primaryBtn, todayISO } from '../lib/ui';
 
 interface Lecture {
-  id: number;
-  no: number;
-  topic: string;
-  method: string;
-  planned: string;
-  conducted: string;
-  status: 'Signed' | 'Pending';
+  id: number; lecture_no: number; unit: string | null; topic: string; teaching_method: string;
+  planned_date: string | null; conducted_date: string | null;
 }
+interface Outcome { id: number; code: string; description: string }
+interface Result { id: number; exam_type: string; appeared: number; passed: number; pass_percent: number; remarks: string }
 
 export default function LessonPlan() {
-  const [lessons, setLessons] = useState<Lecture[]>([
-    { id: 1, no: 1, topic: 'Need of networking & fundamental concepts', method: 'Lecture', planned: '2026-02-05', conducted: '2026-02-05', status: 'Signed' },
-    { id: 2, no: 2, topic: 'Components of data communication & transmission media', method: 'Lecture + PPT', planned: '2026-02-06', conducted: '2026-02-06', status: 'Signed' },
-    { id: 3, no: 9, topic: 'OSI reference model: 7 Layers architecture & functions', method: 'Chalk & Board', planned: '2026-02-12', conducted: '2026-02-12', status: 'Signed' },
-    { id: 4, no: 34, topic: 'Network vulnerabilities, exploits, and threat vector analysis', method: 'Case Study', planned: '2026-04-20', conducted: '', status: 'Pending' },
-    { id: 5, no: 40, topic: 'Ransomware, keyloggers, rootkits & counter-measures', method: 'Live Demo', planned: '2026-05-18', conducted: '2026-05-18', status: 'Signed' },
-  ]);
+  const lessons = useApi<Lecture[]>('/lesson-plans/full');
+  const outcomes = useApi<Outcome[]>('/courses/outcomes');
+  const results = useApi<Result[]>('/results');
 
-  const [filter, setFilter] = useState<'all' | 'pending' | 'signed'>('all');
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [editingDateId, setEditingDateId] = useState<number | null>(null);
-  const [tempDate, setTempDate] = useState('');
+  const [filter, setFilter] = useState<'all' | 'pending' | 'conducted'>('all');
+  const [showAdd, setShowAdd] = useState(false);
+  const [topic, setTopic] = useState('');
+  const [method, setMethod] = useState('Lecture');
+  const [planned, setPlanned] = useState(todayISO());
+  const [editing, setEditing] = useState<number | null>(null);
+  const [tempDate, setTempDate] = useState(todayISO());
+  const [msg, setMsg] = useState('');
 
-  // Form state for adding lecture
-  const [newTopic, setNewTopic] = useState('');
-  const [newMethod, setNewMethod] = useState('Lecture');
-  const [newPlanned, setNewPlanned] = useState('');
+  const [coCode, setCoCode] = useState('');
+  const [coDesc, setCoDesc] = useState('');
+  const [exam, setExam] = useState('');
+  const [appeared, setAppeared] = useState('');
+  const [passed, setPassed] = useState('');
 
-  const todayStr = '2026-09-22';
+  if (!lessons.data) return <Status loading={lessons.loading} error={lessons.error} onRetry={lessons.reload} />;
+  const list = lessons.data;
+  const today = todayISO();
+  const conductedCount = list.filter(l => l.conducted_date).length;
+  const shown = list.filter(l => filter === 'all' || (filter === 'conducted' ? l.conducted_date : !l.conducted_date));
 
-  const handleAddLecture = (e: React.FormEvent) => {
+  const run = async (fn: () => Promise<unknown>, after: () => void) => {
+    setMsg('');
+    try { await fn(); after(); } catch (e: any) { setMsg(e.message); }
+  };
+
+  const addLecture = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTopic || !newPlanned) return;
-    const nextNo = lessons.length > 0 ? Math.max(...lessons.map(l => l.no)) + 1 : 1;
-    const newEntry: Lecture = {
-      id: Date.now(),
-      no: nextNo,
-      topic: newTopic,
-      method: newMethod,
-      planned: newPlanned,
-      conducted: '',
-      status: 'Pending'
-    };
-    setLessons([...lessons, newEntry]);
-    setNewTopic('');
-    setNewPlanned('');
-    setShowAddModal(false);
+    run(() => api('/lesson-plans', { method: 'POST', body: JSON.stringify({ topic, teaching_method: method, planned_date: planned }) }),
+      () => { setTopic(''); setShowAdd(false); lessons.reload(); });
   };
-
-  const handleMarkConducted = (id: number, dateToSet: string) => {
-    setLessons(prev => prev.map(item => {
-      if (item.id === id) {
-        return {
-          ...item,
-          conducted: dateToSet,
-          status: 'Signed'
-        };
-      }
-      return item;
-    }));
-    setEditingDateId(null);
-  };
-
-  const handleToggleSign = (id: number) => {
-    setLessons(prev => prev.map(item => {
-      if (item.id === id) {
-        return {
-          ...item,
-          status: item.status === 'Signed' ? 'Pending' : 'Signed'
-        };
-      }
-      return item;
-    }));
-  };
-
-  const handleDelete = (id: number) => {
-    if (confirm('Are you sure you want to remove this lecture entry?')) {
-      setLessons(lessons.filter(l => l.id !== id));
-    }
-  };
-
-  const filteredLessons = lessons.filter(l => {
-    if (filter === 'pending') return l.status === 'Pending';
-    if (filter === 'signed') return l.status === 'Signed';
-    return true;
-  });
+  const setConducted = (id: number, date: string | null) =>
+    run(() => api(`/lesson-plans/${id}/conducted`, { method: 'PUT', body: JSON.stringify({ conducted_date: date }) }),
+      () => { setEditing(null); lessons.reload(); });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-      {/* Top Header Card */}
       <div className="card" style={{ padding: '20px 24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: '0 0 4px', fontWeight: 600 }}>
-              Lecture Record &amp; Delivery Tracking
-            </h2>
-            <p style={{ margin: 0, fontSize: '13px', color: '#586355' }}>
-              Course: Network Technology (NT) · Total Planned: {lessons.length} · Completed: {lessons.filter(l => l.conducted).length}
-            </p>
+            <h2 style={{ fontFamily: "'Source Serif 4', serif", fontSize: '20px', margin: '0 0 4px', fontWeight: 600 }}>Lecture-wise Lesson Plan</h2>
+            <span className="badge done">{conductedCount} of {list.length} conducted</span>
           </div>
-
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
             <div style={{ display: 'flex', backgroundColor: '#F0F2EB', padding: '3px', borderRadius: '5px' }}>
-              <button
-                onClick={() => setFilter('all')}
-                style={{
-                  padding: '5px 12px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  fontSize: '12.5px',
-                  fontWeight: filter === 'all' ? 600 : 400,
-                  background: filter === 'all' ? '#FFFFFF' : 'transparent',
-                  color: filter === 'all' ? '#1F462F' : '#586355',
-                  boxShadow: filter === 'all' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                }}
-              >
-                All ({lessons.length})
-              </button>
-              <button
-                onClick={() => setFilter('pending')}
-                style={{
-                  padding: '5px 12px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  fontSize: '12.5px',
-                  fontWeight: filter === 'pending' ? 600 : 400,
-                  background: filter === 'pending' ? '#FFFFFF' : 'transparent',
-                  color: filter === 'pending' ? '#A64B34' : '#586355',
-                  boxShadow: filter === 'pending' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                }}
-              >
-                Needs Sign-off ({lessons.filter(l => l.status === 'Pending').length})
-              </button>
-              <button
-                onClick={() => setFilter('signed')}
-                style={{
-                  padding: '5px 12px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  fontSize: '12.5px',
-                  fontWeight: filter === 'signed' ? 600 : 400,
-                  background: filter === 'signed' ? '#FFFFFF' : 'transparent',
-                  color: filter === 'signed' ? '#1F462F' : '#586355',
-                  boxShadow: filter === 'signed' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                }}
-              >
-                Signed ({lessons.filter(l => l.status === 'Signed').length})
-              </button>
-            </div>
-
-            <button
-              onClick={() => setShowAddModal(true)}
-              style={{
-                backgroundColor: '#2D5F45',
-                color: '#fff',
-                border: 'none',
-                padding: '8px 14px',
-                borderRadius: '4px',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              + Add Lecture
-            </button>
-          </div>
-        </div>
-
-        {/* Actionable Table */}
-        <div style={{ overflowX: 'auto', marginTop: '16px', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#FFFFFF' }}>
-            <thead>
-              <tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
-                <th style={{ width: '50px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B' }}>No.</th>
-                <th style={{ padding: '10px 14px', textAlign: 'left', color: '#4E5A4B' }}>Planned Topic</th>
-                <th style={{ width: '130px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Pedagogy / Method</th>
-                <th style={{ width: '110px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Planned Date</th>
-                <th style={{ width: '180px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Conducted Date</th>
-                <th style={{ width: '110px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B' }}>Sign-off</th>
-                <th style={{ width: '70px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B' }}>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredLessons.map(l => (
-                <tr key={l.id} style={{ borderBottom: '1px solid #EBEFE8' }}>
-                  <td style={{ padding: '12px', textAlign: 'center', fontWeight: 600, color: '#687364' }}>{l.no}</td>
-                  <td style={{ padding: '12px 14px', fontWeight: 500 }}>{l.topic}</td>
-                  <td style={{ padding: '12px' }}>
-                    <span style={{ fontSize: '11px', background: '#F0F2EB', padding: '3px 7px', borderRadius: '12px', color: '#4E5A4B' }}>
-                      {l.method}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px' }} className="mono">{l.planned}</td>
-                  <td style={{ padding: '12px' }}>
-                    {l.conducted && editingDateId !== l.id ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span className="mono" style={{ color: '#1F462F', fontWeight: 600 }}>{l.conducted}</span>
-                        <button
-                          onClick={() => { setEditingDateId(l.id); setTempDate(l.conducted); }}
-                          style={{ background: 'none', border: 'none', color: '#A9895F', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' }}
-                        >
-                          Edit
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                        <input
-                          type="date"
-                          value={editingDateId === l.id ? tempDate : todayStr}
-                          onChange={e => setTempDate(e.target.value)}
-                          style={{ padding: '3px 6px', border: '1px solid #C6CCBE', borderRadius: '3px', fontSize: '12px' }}
-                        />
-                        <button
-                          onClick={() => handleMarkConducted(l.id, editingDateId === l.id ? tempDate : todayStr)}
-                          style={{ backgroundColor: '#2D5F45', color: '#fff', border: 'none', padding: '4px 8px', borderRadius: '3px', fontSize: '11px', cursor: 'pointer' }}
-                        >
-                          Save
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td style={{ padding: '12px', textAlign: 'center' }}>
-                    <button
-                      onClick={() => handleToggleSign(l.id)}
-                      style={{
-                        cursor: 'pointer',
-                        border: 'none',
-                        background: 'none',
-                        padding: 0
-                      }}
-                    >
-                      <span className={`badge ${l.status === 'Signed' ? 'done' : 'overdue'}`}>
-                        {l.status === 'Signed' ? '✓ Signed' : '⏳ Pending'}
-                      </span>
-                    </button>
-                  </td>
-                  <td style={{ padding: '12px', textAlign: 'center' }}>
-                    <button
-                      onClick={() => handleDelete(l.id)}
-                      title="Delete Entry"
-                      style={{ background: 'none', border: 'none', color: '#A64B34', fontSize: '13px', cursor: 'pointer', padding: '2px 6px' }}
-                    >
-                      🗑
-                    </button>
-                  </td>
-                </tr>
+              {(['all', 'pending', 'conducted'] as const).map(f => (
+                <button key={f} onClick={() => setFilter(f)} style={{ padding: '5px 12px', border: 'none', borderRadius: '4px', fontSize: '12.5px', fontWeight: filter === f ? 600 : 400, background: filter === f ? '#fff' : 'transparent', color: filter === f ? '#1F462F' : '#586355', cursor: 'pointer', textTransform: 'capitalize' }}>{f}</button>
               ))}
-            </tbody>
-          </table>
+            </div>
+            <button onClick={() => setShowAdd(true)} style={primaryBtn}>+ Add lecture</button>
+          </div>
+        </div>
+        <ErrorLine msg={msg} />
+
+        {shown.length === 0 ? (
+          <Empty>{list.length === 0 ? 'No lectures planned yet. Click "Add lecture" to start your lesson plan.' : 'Nothing matches this filter.'}</Empty>
+        ) : (
+          <div style={{ overflowX: 'auto', border: '1px solid #DDE1D6', borderRadius: '6px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', background: '#fff' }}>
+              <thead>
+                <tr style={{ background: '#F8FAF7', borderBottom: '2px solid #D4DCD2' }}>
+                  <th style={{ width: '60px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B' }}>No.</th>
+                  <th style={{ padding: '10px 14px', textAlign: 'left', color: '#4E5A4B' }}>Planned Topic</th>
+                  <th style={{ width: '130px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Method</th>
+                  <th style={{ width: '110px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Planned</th>
+                  <th style={{ width: '230px', padding: '10px 12px', textAlign: 'left', color: '#4E5A4B' }}>Conducted</th>
+                  <th style={{ width: '100px', padding: '10px 12px', textAlign: 'center', color: '#4E5A4B' }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map(l => {
+                  const late = !l.conducted_date && l.planned_date && l.planned_date < today;
+                  return (
+                    <tr key={l.id} style={{ borderBottom: '1px solid #EBEFE8', background: late ? '#FDF8F7' : undefined }}>
+                      <td className="mono" style={{ textAlign: 'center', padding: '10px', fontWeight: 600 }}>{l.lecture_no}</td>
+                      <td style={{ padding: '10px 14px' }}>{l.topic}</td>
+                      <td style={{ padding: '10px 12px' }}>{l.teaching_method}</td>
+                      <td className="mono" style={{ padding: '10px 12px' }}>{fmtFull(l.planned_date)}</td>
+                      <td style={{ padding: '8px 12px' }}>
+                        {editing === l.id ? (
+                          <span style={{ display: 'flex', gap: '6px' }}>
+                            <input type="date" value={tempDate} max={today} onChange={e => setTempDate(e.target.value)} style={{ ...inputCss, padding: '4px 6px' }} />
+                            <button onClick={() => setConducted(l.id, tempDate)} style={{ ...primaryBtn, padding: '4px 10px' }}>Save</button>
+                            <button onClick={() => setEditing(null)} className="btn" style={{ padding: '4px 8px' }}>✕</button>
+                          </span>
+                        ) : l.conducted_date ? (
+                          <span><span className="mono">{fmtFull(l.conducted_date)}</span>{' '}
+                            <a onClick={() => setConducted(l.id, null)} style={{ color: '#A64B34', cursor: 'pointer', fontSize: '11.5px', marginLeft: '6px' }}>undo</a></span>
+                        ) : (
+                          <button className="btn" onClick={() => { setEditing(l.id); setTempDate(today); }} style={{ padding: '4px 10px', fontSize: '12px' }}>Mark conducted</button>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'center', padding: '10px' }}>
+                        <span className={`badge ${l.conducted_date ? 'done' : late ? 'overdue' : 'pending'}`}>{l.conducted_date ? 'Conducted' : late ? 'Overdue' : 'Planned'}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+        <div className="card">
+          <h3 style={{ fontSize: '15px', margin: '0 0 14px', fontWeight: 600 }}>Course Outcomes</h3>
+          {outcomes.data && outcomes.data.length === 0 && <div style={{ color: '#788474', fontSize: '13px', marginBottom: '10px' }}>No course outcomes added yet.</div>}
+          {outcomes.data?.map(o => (
+            <div key={o.id} style={{ display: 'flex', gap: '10px', padding: '6px 0', borderBottom: '1px solid #EBEFE8', fontSize: '13px' }}>
+              <strong style={{ width: '48px', color: '#1F462F' }}>{o.code}</strong><span>{o.description}</span>
+            </div>
+          ))}
+          <form onSubmit={e => { e.preventDefault(); run(() => api('/courses/outcomes', { method: 'POST', body: JSON.stringify({ code: coCode, description: coDesc }) }), () => { setCoCode(''); setCoDesc(''); outcomes.reload(); }); }}
+            style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+            <input value={coCode} onChange={e => setCoCode(e.target.value)} placeholder="CO1" style={{ ...inputCss, width: '70px' }} />
+            <input value={coDesc} onChange={e => setCoDesc(e.target.value)} placeholder="Outcome description" style={inputCss} />
+            <button type="submit" style={primaryBtn}>Add</button>
+          </form>
+        </div>
+
+        <div className="card">
+          <h3 style={{ fontSize: '15px', margin: '0 0 14px', fontWeight: 600 }}>Result Analysis</h3>
+          {results.data && results.data.length === 0 && <div style={{ color: '#788474', fontSize: '13px', marginBottom: '10px' }}>No results recorded yet.</div>}
+          {results.data && results.data.length > 0 && (
+            <table style={{ width: '100%', fontSize: '13px' }}>
+              <thead><tr style={{ borderBottom: '1px solid #C6CCBE', color: '#586355' }}>
+                <th style={{ textAlign: 'left', padding: '6px' }}>Exam</th><th style={{ padding: '6px' }}>Appeared</th><th style={{ padding: '6px' }}>Passed</th><th style={{ textAlign: 'right', padding: '6px' }}>Pass %</th></tr></thead>
+              <tbody>{results.data.map(r => (
+                <tr key={r.id} style={{ borderBottom: '1px solid #EBEFE8' }}>
+                  <td style={{ padding: '6px' }}>{r.exam_type}</td><td style={{ textAlign: 'center' }}>{r.appeared}</td><td style={{ textAlign: 'center' }}>{r.passed}</td>
+                  <td style={{ textAlign: 'right', padding: '6px' }}><span className={`badge ${r.pass_percent >= 75 ? 'done' : 'overdue'}`}>{r.pass_percent}%</span></td>
+                </tr>))}</tbody>
+            </table>
+          )}
+          <form onSubmit={e => { e.preventDefault(); run(() => api('/results', { method: 'POST', body: JSON.stringify({ exam_type: exam, appeared: Number(appeared), passed: Number(passed) }) }), () => { setExam(''); setAppeared(''); setPassed(''); results.reload(); }); }}
+            style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+            <input value={exam} onChange={e => setExam(e.target.value)} placeholder="CIA1 / ESE" style={inputCss} />
+            <input type="number" min={1} value={appeared} onChange={e => setAppeared(e.target.value)} placeholder="Appeared" style={{ ...inputCss, width: '90px' }} />
+            <input type="number" min={0} value={passed} onChange={e => setPassed(e.target.value)} placeholder="Passed" style={{ ...inputCss, width: '80px' }} />
+            <button type="submit" style={primaryBtn}>Add</button>
+          </form>
         </div>
       </div>
 
-      {/* Course Outcomes & Result Analysis */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '18px' }}>
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <h3 style={{ fontSize: '15px', margin: 0, fontWeight: 600 }}>Course Outcomes (CO Mapping)</h3>
-            <span style={{ fontSize: '12px', color: '#586355' }}>Term II / 2026–27</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
-            <div style={{ padding: '8px 10px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <strong style={{ color: '#1F462F' }}>CO1:</strong> Fundamentals of computer networks, physical media &amp; transmission models.
-            </div>
-            <div style={{ padding: '8px 10px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <strong style={{ color: '#1F462F' }}>CO2:</strong> Architectural evaluation of OSI reference model vs TCP/IP protocol suite.
-            </div>
-            <div style={{ padding: '8px 10px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <strong style={{ color: '#1F462F' }}>CO3:</strong> Quality of Service (QoS), routing protocols, and congestion control algorithms.
-            </div>
-            <div style={{ padding: '8px 10px', background: '#FAFCF9', border: '1px solid #E2E6DF', borderRadius: '4px' }}>
-              <strong style={{ color: '#1F462F' }}>CO4:</strong> Security threats, ransomware defense, cryptographic encryption &amp; audit trails.
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <h3 style={{ fontSize: '15px', margin: '0 0 14px', fontWeight: 600 }}>Result Analysis (Past 3 Years)</h3>
-          <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid #C6CCBE', color: '#586355' }}>
-                <th style={{ textAlign: 'left', padding: '8px' }}>Academic Year</th>
-                <th style={{ textAlign: 'center', padding: '8px' }}>Passing %</th>
-                <th style={{ textAlign: 'right', padding: '8px' }}>Avg Passing</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr style={{ borderBottom: '1px solid #DDE1D6' }}>
-                <td style={{ padding: '8px' }}>AY 2025–26</td>
-                <td style={{ textAlign: 'center', padding: '8px', fontWeight: 600, color: '#1F462F' }}>91%</td>
-                <td rowSpan={3} style={{ textAlign: 'right', padding: '8px', verticalAlign: 'middle', fontWeight: 700, fontSize: '16px', color: '#2D5F45' }}>
-                  87.0%
-                </td>
-              </tr>
-              <tr style={{ borderBottom: '1px solid #DDE1D6' }}>
-                <td style={{ padding: '8px' }}>AY 2024–25</td>
-                <td style={{ textAlign: 'center', padding: '8px', fontWeight: 600, color: '#1F462F' }}>88%</td>
-              </tr>
-              <tr>
-                <td style={{ padding: '8px' }}>AY 2023–24</td>
-                <td style={{ textAlign: 'center', padding: '8px', fontWeight: 600, color: '#1F462F' }}>82%</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Add Lecture Modal */}
-      {showAddModal && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: '#fff', padding: '24px', borderRadius: '6px', width: '420px', boxShadow: '0 4px 20px rgba(0,0,0,0.15)' }}>
-            <h3 style={{ margin: '0 0 16px', fontFamily: "'Source Serif 4', serif", fontSize: '18px' }}>Add Lecture to Lesson Plan</h3>
-            <form onSubmit={handleAddLecture}>
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Lecture Topic</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Subnetting & CIDR Calculation"
-                  value={newTopic}
-                  onChange={e => setNewTopic(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                />
-              </div>
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Teaching Method</label>
-                <select
-                  value={newMethod}
-                  onChange={e => setNewMethod(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                >
-                  <option>Lecture</option>
-                  <option>Lecture + PPT</option>
-                  <option>Chalk &amp; Board</option>
-                  <option>Case Study</option>
-                  <option>Live Demo / Simulation</option>
-                </select>
-              </div>
-              <div style={{ marginBottom: '20px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: '#586355', marginBottom: '4px' }}>Planned Date</label>
-                <input
-                  type="date"
-                  required
-                  value={newPlanned}
-                  onChange={e => setNewPlanned(e.target.value)}
-                  style={{ width: '100%', padding: '8px', border: '1px solid #C6CCBE', borderRadius: '4px', fontSize: '13px' }}
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  style={{ padding: '8px 14px', border: '1px solid #C6CCBE', background: '#fff', borderRadius: '4px', fontSize: '13px', cursor: 'pointer' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  style={{ padding: '8px 16px', background: '#2D5F45', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
-                >
-                  Add Entry
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {showAdd && (
+        <Modal title="Add Lecture to Lesson Plan" onClose={() => setShowAdd(false)}>
+          <form onSubmit={addLecture}>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Lecture Topic</label>
+              <input required value={topic} onChange={e => setTopic(e.target.value)} placeholder="e.g. Subnetting & CIDR Calculation" style={inputCss} /></div>
+            <div style={{ marginBottom: '12px' }}><label style={labelCss}>Teaching Method</label>
+              <select value={method} onChange={e => setMethod(e.target.value)} style={inputCss}>
+                <option>Lecture</option><option>Lecture + PPT</option><option>Chalk &amp; Board</option><option>Case Study</option><option>Live Demo / Simulation</option></select></div>
+            <div style={{ marginBottom: '16px' }}><label style={labelCss}>Planned Date</label>
+              <input type="date" required value={planned} onChange={e => setPlanned(e.target.value)} style={inputCss} /></div>
+            <button type="submit" style={{ ...primaryBtn, width: '100%', padding: '10px' }}>Add to plan</button>
+          </form>
+        </Modal>
       )}
     </div>
   );
